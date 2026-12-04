@@ -56,12 +56,32 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build debug APK
+        id: build
+        continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
           gradle --no-daemon --stacktrace -p "$PROJECT_DIR" assembleDebug 2>&1 | tee build.log
 
+      - name: Show error (visible on phone)
+        if: steps.build.outcome == 'failure'
+        shell: bash
+        run: |
+          if [ -f build.log ]; then
+            TAIL="$(grep -nE 'error:|^e: |FAILED|What went wrong|Could not|Execution failed|Unresolved|SDK location|licen' build.log | head -15 || true)"
+            if [ -z "$TAIL" ]; then TAIL="$(tail -n 25 build.log)"; fi
+            { echo '## Gradle build failed'; echo '```'; tail -n 60 build.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            TAIL="build.log not created - failure happened before Gradle started"
+          fi
+          MSG="${TAIL//$'\r'/}"
+          MSG="${MSG//'%'/'%25'}"
+          MSG="${MSG//$'\n'/'%0A'}"
+          echo "::error title=Gradle build failed::${MSG:0:1500}"
+          exit 1
+
       - name: Upload APK
+        if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: FF-TURBO-APK
@@ -69,8 +89,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload build log (on failure)
-        if: failure()
+      - name: Upload build log
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
