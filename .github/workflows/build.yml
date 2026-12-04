@@ -107,8 +107,11 @@ jobs:
             echo "== locate.log =="
             cat locate.log 2>/dev/null
             echo
-            echo "== build.log (last 120 lines) =="
-            tail -n 120 build.log 2>/dev/null
+            echo "== KOTLIN / GRADLE ERRORS =="
+            grep -nE '^e: |error:|What went wrong|Could not|Unresolved|Execution failed' build.log 2>/dev/null | head -40
+            echo
+            echo "== build.log (last 40 lines) =="
+            tail -n 40 build.log 2>/dev/null
           } > BUILD-ERROR.txt 2>&1
           B64="$(base64 -w0 BUILD-ERROR.txt)"
           SHA="$(gh api "repos/$GITHUB_REPOSITORY/contents/BUILD-ERROR.txt?ref=$GITHUB_REF_NAME" --jq .sha 2>/dev/null)"
