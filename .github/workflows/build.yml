@@ -11,10 +11,10 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -23,35 +23,68 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle and dependency cache
+      - name: Extract ZIP and locate Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$GITHUB_WORKSPACE/ffturbo_build_src"
+
+          ZIP_FILE="$(find "$GITHUB_WORKSPACE" -maxdepth 2 -type f \\
+            \( -iname 'FF-TURBO-SOURCE.zip' -o -iname '*ff*turbo*.zip' \\
+               -o -iname '*.zip' \) | head -n 1 || true)"
+
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Found source archive: $ZIP_FILE"
+            unzip -oq "$ZIP_FILE" -d "$GITHUB_WORKSPACE/ffturbo_build_src"
+            SEARCH_DIR="$GITHUB_WORKSPACE/ffturbo_build_src"
+          else
+            echo "No ZIP found; checking whether project files are already extracted."
+            SEARCH_DIR="$GITHUB_WORKSPACE"
+          fi
+
+          SETTINGS_FILE="$(find "$SEARCH_DIR" -type f \\
+            \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) \\
+            -not -path '*/.gradle/*' | head -n 1 || true)"
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: Could not find settings.gradle(.kts)."
+            echo "Make sure FF-TURBO-SOURCE.zip is uploaded to the repository."
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          echo "Android project found at: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ] && [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERROR: Android app module build file is missing."
+            exit 1
+          fi
+
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-          cache-read-only: false
 
-      - name: Build debug APK (retry temporary Maven rate limits)
+      - name: Build debug APK
         shell: bash
         run: |
-          for attempt in 1 2 3; do
-            echo "Build attempt ${attempt}/3"
-            if gradle assembleDebug --no-daemon; then
-              exit 0
-            fi
+          set -euo pipefail
+          gradle --no-daemon -p "$PROJECT_DIR" assembleDebug
 
-            if [ "$attempt" -lt 3 ]; then
-              wait_seconds=$((attempt * 30))
-              echo "Build failed. Waiting ${wait_seconds}s before retry..."
-              sleep "$wait_seconds"
-            fi
-          done
-
-          echo "Build failed after 3 attempts."
-          exit 1
+      - name: Prepare APK artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_FILE="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          test -n "$APK_FILE"
+          cp "$APK_FILE" "$GITHUB_WORKSPACE/FF-TURBO-APK.apk"
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: FF-TURBO-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: FF-TURBO-APK.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
