@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -19,6 +19,7 @@ jobs:
       - name: Locate project (auto-extract ZIP if needed)
         shell: bash
         run: |
+          exec > >(tee locate.log) 2>&1
           set -euo pipefail
           S="$(find . -name settings.gradle.kts -not -path './.git/*' -not -path '*/build/*' -print -quit || true)"
           if [ -z "$S" ]; then
@@ -42,13 +43,10 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
@@ -63,7 +61,7 @@ jobs:
           set -o pipefail
           gradle --no-daemon --stacktrace -p "$PROJECT_DIR" assembleDebug 2>&1 | tee build.log
 
-      - name: Show error (visible on phone)
+      - name: Show error (Annotations + Summary)
         if: steps.build.outcome == 'failure'
         shell: bash
         run: |
@@ -89,10 +87,36 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: build.log
-          if-no-files-found: ignore
+      - name: Write BUILD-ERROR.txt into repo (on failure)
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          {
+            echo "Run: $GITHUB_RUN_ID   Time: $(date -u)"
+            echo
+            echo "== Steps =="
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+              --jq '.jobs[0].steps[] | "\(.number). \(.name) -> \(.status)/\(.conclusion)"'
+            echo
+            echo "== Files in repo (depth 3) =="
+            find . -maxdepth 3 -not -path './.git/*' -not -path './.git' | head -80
+            echo
+            echo "== locate.log =="
+            cat locate.log 2>/dev/null
+            echo
+            echo "== build.log (last 120 lines) =="
+            tail -n 120 build.log 2>/dev/null
+          } > BUILD-ERROR.txt 2>&1
+          B64="$(base64 -w0 BUILD-ERROR.txt)"
+          SHA="$(gh api "repos/$GITHUB_REPOSITORY/contents/BUILD-ERROR.txt?ref=$GITHUB_REF_NAME" --jq .sha 2>/dev/null)"
+          if [ -n "$SHA" ]; then
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/BUILD-ERROR.txt" \
+              -f message="Build error report" -f content="$B64" -f sha="$SHA" -f branch="$GITHUB_REF_NAME"
+          else
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/BUILD-ERROR.txt" \
+              -f message="Build error report" -f content="$B64" -f branch="$GITHUB_REF_NAME"
+          fi
+          exit 0
